@@ -1,0 +1,35 @@
+
+# Python virtual environment
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Credentials and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.p8
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data
+data/raw/
+data/processed/
+
+# Logs
+logs/
+*.log
+
+# Tests
+.pytest_cache/
+.coverage
+
+# dbt
+dbt_energy/target/
+dbt_energy/logs/
+dbt_energy/dbt_packages/
+profiles.yml
