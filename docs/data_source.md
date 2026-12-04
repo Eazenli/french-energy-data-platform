@@ -374,10 +374,6 @@ The initial datasets have been exported locally.
 
 The geographical reference dataset contains the 59 selected weather locations.
 
-The exported files represent snapshots of the source data at extraction time.
-
-Future updates will be handled by automated ingestion pipelines instead of manual CSV exports.
-
 ## 6. Data Quality Strategy
 
 Initial data profiling was performed during the discovery phase.
@@ -394,21 +390,3 @@ The main quality checks include:
 - Source coverage and continuity.
 
 Detailed and reusable quality checks will be implemented during Python pipeline development and dbt transformation.
-
-## 7. Discovery Conclusion
-
-The Data Discovery phase is complete.
-
-The main data sources, schemas, geographical coverage, temporal granularities and source-specific constraints have been identified.
-
-Initial data extraction has been completed.
-
-The next phase is Python Pipeline Development, with a focus on:
-
-- Modular configuration.
-- Reusable extraction functions.
-- Incremental ingestion.
-- Automated data quality checks.
-- Logging and error handling.
-- Backfill and recovery.
-- Idempotent data loading.
