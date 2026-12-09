@@ -5,6 +5,8 @@
 # Python cache
 __pycache__/
 *.py[cod]
+# Python 
+main.py
 
 # Credentials and secrets
 .env
@@ -19,6 +21,7 @@ __pycache__/
 # Data
 data/raw/
 data/processed/
+data/state/
 
 # Logs
 logs/
