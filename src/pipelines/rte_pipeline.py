@@ -5,18 +5,21 @@ from src.config.settings import (
     RTE_REALTIME_DIR,
     REGION_CODES,
     RTE_HISTORICAL_LOOKBACK_DAYS,
-    RTE_REALTIME_LOOKBACK_HOURS
+    RTE_REALTIME_LOOKBACK_HOURS,
+    RTE_BATCH_SIZE_DAYS
 )
 
 from src.extractors.rte import fetch_rte, fetch_rte_coverage
 from src.pipelines.validation import run_quality_checks
 from src.loaders.local import save_local, read_local
+from src.validators.quality import check_business_key
 from src.utils.state import get_dataset_state, update_dataset_state
 from src.utils.date_utils import (
     get_project_start,
     parse_watermark,
     calculate_dates_from_watermark,
-    calculate_dates_from_lookback
+    calculate_dates_from_lookback,
+    split_batch_date_range
 )
 
 from datetime import datetime, timezone, timedelta
@@ -34,7 +37,7 @@ def get_rte_source_coverage(dataset_name: str) -> tuple[datetime, datetime]:
 
     config = rte_sources[dataset_name]
 
-    df_coverage = fetch_rte_coverage(config=config, available_only=True)
+    df_coverage = fetch_rte_coverage(config=config, require_consumption=True)
 
     df_coverage = df_coverage.filter(
         pl.col("code_insee_region").is_in(REGION_CODES)
@@ -239,65 +242,86 @@ def run_rte_pipeline(
         "quality_report": quality_report
     }
 
-def run_rte_incremental(dataset_name: str) -> dict:
+#BATCH EXTRACTION 
+def run_rte_batch(
+    dataset_name: str,
+    batch_start: datetime,
+    batch_end: datetime
+) -> dict:
     """
-    Orchestrate the complete incremental RTE ingestion process.
+    Execute a single RTE ingestion batch.
 
     Workflow:
-        1. Read the previous ingestion state.
-        2. Calculate the next extraction window.
-        3. Execute the standard RTE pipeline.
-        4. Verify that data has been successfully stored.
-        5. Check the temporal coverage of the stored data.
-        6. Calculate the new watermark.
+        1. Execute the standard RTE pipeline.
+        2. Verify that data has been successfully stored.
+        3. Validate business keys and regional coverage.
+        4. Check temporal completeness and consumption availability.
+        5. Calculate the new watermark.
+        6. Verify beginning and end coverage.
         7. Update the ingestion state if all required checks pass.
     """
 
-    # 1. Calculate extraction window
-    extraction_start, extraction_end = plan_rte_extraction(dataset_name)
-
-    # 2. Execute existing pipeline
+    # 1. Execute existing pipeline
     report = run_rte_pipeline(
         dataset_name=dataset_name,
-        start_date=extraction_start.isoformat(),
-        end_date=extraction_end.isoformat()
+        start_date=batch_start.isoformat(),
+        end_date=batch_end.isoformat()
     )
 
-    report["extraction_start"] = extraction_start
-    report["extraction_end"] = extraction_end
+    report["extraction_start"] = batch_start
+    report["extraction_end"] = batch_end
     report["state_updated"] = False
     report["watermark"] = None
 
-    # 3. Verify successful loading
+    # 2. Verify successful loading
     if report["file_path"] is None:
         return report
 
-    # 4. Read persisted data
+    # 3. Read persisted data
     df_loaded = read_local(report["file_path"])
 
-    # 5. Check temporal anomalies before advancing state
+    # 4. Check business key validity
+    business_key_report = check_business_key(
+        df_loaded,
+        business_key=["code_insee_region", "date", "heure"]
+    )
+
+    if not business_key_report["is_valid"]:
+        report["state_warning"] = ("Invalid business key; watermark not advanced")
+        return report
+
+    # 5. Check regional coverage
+    available_regions = set(df_loaded["code_insee_region"].unique().to_list())
+
+    if available_regions != set(REGION_CODES):
+        report["state_warning"] = ("Incomplete regional coverage; watermark not advanced")
+        return report
+
+    # 6. Check temporal completeness
     temporal_report = report["quality_report"]["checks"]["temporal"]
 
     if not temporal_report.is_empty():
-        report["state_warning"] = (
-            "Temporal anomalies detected; watermark not advanced"
-        )
+        report["state_warning"] = ("Temporal anomalies detected; watermark not advanced")
         return report
 
-    # 6. Calculate watermark
+    # 7. Check consumption availability
+    null_consumption_rows = df_loaded["consommation"].null_count()
+    report["null_consumption_rows"] = null_consumption_rows
+
+    if null_consumption_rows > 0:
+        report["status"] = "WARNING"
+        report["measurement_warning"] = ("Missing consumption values detected")
+
+    # 8. Calculate watermark
     new_watermark = get_rte_watermark(df_loaded)
 
-    measurement_interval = timedelta(
-        minutes=30 if dataset_name == "historical_rte" else 15
-    )
+    measurement_interval = timedelta(minutes=30 if dataset_name == "historical_rte" else 15)
 
-    if new_watermark < extraction_end - measurement_interval:
-        report["state_warning"] = (
-            "Incomplete end coverage; watermark not advanced"
-        )
+    if new_watermark < batch_end - measurement_interval:
+        report["state_warning"] = ("Incomplete end coverage; watermark not advanced")
         return report
 
-    # 7. Check beginning coverage for each region
+    # 9. Check beginning coverage for each region
     df_start = (
         df_loaded
         .filter(pl.col("consommation").is_not_null())
@@ -306,22 +330,99 @@ def run_rte_incremental(dataset_name: str) -> dict:
     )
 
     if df_start.filter(
-        pl.col("min_date") >= extraction_start + measurement_interval
+        pl.col("min_date") >= batch_start + measurement_interval
     ).height > 0:
-        report["state_warning"] = (
-            "Incomplete beginning coverage; watermark not advanced"
-        )
+        report["state_warning"] = ("Incomplete beginning coverage; watermark not advanced")
         return report
 
-    # 8. Persist ingestion state
+    # 10. Persist ingestion state
     update_dataset_state(
         dataset_name=dataset_name,
         watermark=new_watermark
     )
 
     report["state_updated"] = True
-    report["watermark"] = parse_watermark(
-        get_dataset_state(dataset_name)
-    )
+    report["watermark"] = parse_watermark(get_dataset_state(dataset_name))
 
     return report
+
+#=================================INCREMENTAL PIPELINE==========================================
+def run_rte_incremental(dataset_name: str) -> dict:
+    """
+    Orchestrate the complete incremental RTE ingestion process.
+
+    Workflow:
+        1. Calculate the full extraction window.
+        2. Split the extraction window into consecutive batches.
+        3. Execute each batch sequentially.
+        4. Stop ingestion if a batch fails state validation.
+        5. Return the consolidated ingestion report.
+    """
+
+    started_at = datetime.now(timezone.utc)
+
+    # 1. Calculate extraction window
+    extraction_start, extraction_end = plan_rte_extraction(
+        dataset_name
+    )
+
+    # 2. Split extraction window into batches
+    batches = split_batch_date_range(
+        start_at=extraction_start,
+        end_at=extraction_end,
+        batch_size=timedelta(days=RTE_BATCH_SIZE_DAYS)
+    )
+
+    batch_reports = []
+
+    # 3. Execute each batch sequentially
+    for batch_start, batch_end in batches:
+
+        batch_report = run_rte_batch(
+            dataset_name=dataset_name,
+            batch_start=batch_start,
+            batch_end=batch_end
+        )
+
+        batch_reports.append(batch_report)
+
+        # 4. Stop if state validation fails
+        if not batch_report["state_updated"]:
+            break
+
+    # 5. Calculate ingestion results
+    completed_batches = sum(batch_report["state_updated"] for batch_report in batch_reports)
+
+    if completed_batches < len(batches):
+        status = "FAILED"
+
+    elif any(batch_report["status"] == "WARNING" for batch_report in batch_reports):
+        status = "WARNING"
+
+    else:
+        status = "PASSED"
+
+    finished_at = datetime.now(timezone.utc)
+
+    # 6. Return consolidated report
+    return {
+        "dataset_name": dataset_name,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "duration_seconds": (finished_at - started_at).total_seconds(),
+        "status": status,
+        "extraction_start": extraction_start,
+        "extraction_end": extraction_end,
+        "total_batches": len(batches),
+        "completed_batches": completed_batches,
+        "extracted_rows": sum(
+            batch_report["extracted_rows"]
+            for batch_report in batch_reports
+        ),
+        "loaded_rows": sum(
+            batch_report["loaded_rows"]
+            for batch_report in batch_reports
+        ),
+        "watermark": parse_watermark(get_dataset_state(dataset_name)),
+        "batch_reports": batch_reports
+    }

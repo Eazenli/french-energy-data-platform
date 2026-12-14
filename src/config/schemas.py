@@ -18,6 +18,7 @@ RTE_COMMON_SCHEMA = {
     "heure": pl.Time,
     "date_heure": pl.Datetime("us", "UTC"),
     "consommation": pl.Int64,
+    "local_datetime": pl.Datetime("us"),
     **METADATA_SCHEMA
 }
 

@@ -12,7 +12,7 @@ QUALITY_RULES = {
         "business_key": BUSINESS_KEYS["historical_rte"],
         "temporal": {
             "group_by": ["code_insee_region"],
-            "timestamp_column": "date_heure",
+            "timestamp_column": "local_datetime",
             "expected_interval_minutes": 30
         }
     },
@@ -22,7 +22,7 @@ QUALITY_RULES = {
         "business_key": BUSINESS_KEYS["realtime_rte"],
         "temporal": {
             "group_by": ["code_insee_region"],
-            "timestamp_column": "date_heure",
+            "timestamp_column": "local_datetime",
             "expected_interval_minutes": 15
         }
     },

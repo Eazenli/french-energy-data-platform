@@ -76,7 +76,8 @@ def fetch_rte(config:dict, start_date: str, end_date: str | None = None) -> pl.D
     return df.with_columns(
         pl.lit("RTE").alias("source_provider"),
         pl.lit(config["dataset_id"]).alias("source_dataset"),
-        pl.lit(extracted_at).alias("extract_at")
+        pl.lit(extracted_at).alias("extract_at"),
+        pl.col("date").dt.combine(pl.col("heure")).alias("local_datetime")
     )
 
 

@@ -88,3 +88,33 @@ def calculate_dates_from_lookback(
     start_at = max(get_project_start(), end_at - lookback)
 
     return start_at, end_at
+
+def split_batch_date_range(
+    start_at: datetime,
+    end_at: datetime,
+    batch_size: timedelta
+) -> list[tuple[datetime, datetime]]:
+    """
+    Split a date range into consecutive extraction windows.
+
+    Each window has an inclusive start and an exclusive end.
+    The final window may be shorter than the batch size.
+    """
+    if batch_size <= timedelta(0):
+        raise ValueError("Batch size must be positive")
+
+    if start_at >= end_at:
+        raise ValueError("Start date must be before end date")
+
+    batches = []
+    batch_start = start_at
+
+    while batch_start < end_at:
+
+        batch_end = min(batch_start + batch_size, end_at)
+
+        batches.append((batch_start, batch_end))
+
+        batch_start = batch_end
+
+    return batches
