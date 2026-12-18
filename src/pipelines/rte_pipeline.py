@@ -1,3 +1,6 @@
+import logging 
+from datetime import datetime, timezone, timedelta
+import polars as pl
 
 from src.config.sources import rte_sources
 from src.config.settings import (
@@ -22,8 +25,7 @@ from src.utils.date_utils import (
     split_batch_date_range
 )
 
-from datetime import datetime, timezone, timedelta
-import polars as pl
+logger = logging.getLogger(__name__)
 
 def get_rte_source_coverage(dataset_name: str) -> tuple[datetime, datetime]:
     """
@@ -136,6 +138,7 @@ def plan_rte_extraction(dataset_name: str) -> tuple[datetime, datetime]:
         raise ValueError("Invalid incremental window")
 
     return extraction_start, extraction_end
+
 
 def get_rte_watermark(df: pl.DataFrame) -> datetime:
     """
@@ -365,6 +368,12 @@ def run_rte_incremental(dataset_name: str) -> dict:
     extraction_start, extraction_end = plan_rte_extraction(
         dataset_name
     )
+    logger.info(
+        "%s | Extraction period: %s -> %s",
+        dataset_name,
+        extraction_start,
+        extraction_end
+    )   
 
     # 2. Split extraction window into batches
     batches = split_batch_date_range(
@@ -372,11 +381,25 @@ def run_rte_incremental(dataset_name: str) -> dict:
         end_at=extraction_end,
         batch_size=timedelta(days=RTE_BATCH_SIZE_DAYS)
     )
+    logger.info(
+        "%s | Planned batches: %s",
+        dataset_name,
+        len(batches)
+    )
 
     batch_reports = []
 
     # 3. Execute each batch sequentially
-    for batch_start, batch_end in batches:
+    for batch_index, (batch_start, batch_end) in enumerate(batches, start=1):
+
+        logger.info(
+        "%s | Processing batch %s/%s | %s -> %s",
+        dataset_name,
+        batch_index,
+        len(batches),
+        batch_start,
+        batch_end
+    )
 
         batch_report = run_rte_batch(
             dataset_name=dataset_name,
@@ -386,9 +409,34 @@ def run_rte_incremental(dataset_name: str) -> dict:
 
         batch_reports.append(batch_report)
 
+        logger.info(
+            "%s | Batch status: %s | Extracted rows: %s | Loaded rows: %s",
+            dataset_name,
+            batch_report["status"],
+            batch_report["extracted_rows"],
+            batch_report["loaded_rows"]
+        )
+
         # 4. Stop if state validation fails
         if not batch_report["state_updated"]:
+
+            logger.error(
+                "%s | Batch failed | Reason: %s",
+                dataset_name,
+                batch_report.get(
+                    "state_warning",
+                    "Batch validation or loading failed"
+                )
+            )
+
+            status = "FAILED"
             break
+        
+        logger.info(
+            "%s | Batch completed | Watermark: %s",
+            dataset_name,
+            batch_report["watermark"]
+        )
 
     # 5. Calculate ingestion results
     completed_batches = sum(batch_report["state_updated"] for batch_report in batch_reports)

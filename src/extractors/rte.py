@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from io import BytesIO 
 
 from src.config.settings import REQUEST_TIMEOUT, EXPORT_TIMEOUT
+from src.utils.http_client import get_with_retry
 
 def fetch_rte_schema(config:dict) -> dict:
     response = requests.get(
@@ -48,15 +49,11 @@ def fetch_rte(config:dict, start_date: str, end_date: str | None = None) -> pl.D
         )
     }
 
-    response = requests.get(
+    response = get_with_retry(
         url=config["export_url"],
         params=params,
         timeout=EXPORT_TIMEOUT
     )
-    if not response.ok:
-        print(response.text)
-
-    response.raise_for_status()
 
     df = pl.read_csv(
         BytesIO(response.content),

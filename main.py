@@ -1,9 +1,15 @@
 import argparse
 import polars as pl
+import logging
+from pathlib import Path 
 
+from src.utils.logging_utils import configure_logging
 from src.config.settings import WEATHER_LOCATIONS_FILE
 from src.pipelines.rte_pipeline import run_rte_incremental
 from src.pipelines.weather_pipeline import run_weather_incremental
+
+logger = logging.getLogger(__name__)
+
 RTE_DATASETS = [
     "historical_rte",
     "realtime_rte"
@@ -32,6 +38,8 @@ def main():
 
     args = parser.parse_args()
 
+    configure_logging(log_dir=Path(__file__).resolve().parent / "logs")
+
     # 1. Determine which datasets to process 
     selected_dataset = (ALL_DATASETS if args.dataset == "all" else [args.dataset])
     # 2. Load weather locations if required 
@@ -48,7 +56,7 @@ def main():
     # 3. Execture selected dataset:
     for dataset_name in selected_dataset:
 
-        print(f"\n=== {dataset_name.upper()} ===")
+        logger.info("Starting pipeline: %s", dataset_name)
 
         if dataset_name in RTE_DATASETS:
             report = run_rte_incremental(dataset_name=dataset_name)
@@ -61,11 +69,29 @@ def main():
         # 4. Display execution report 
         for key, value in report.items():
             if key != "batch_reports":
-                print(f"{key}: {value}")
+                logger.info("%s: %s", key, value)
+
         # 5. Stop execution if ingestion fails
         if report["status"] == "FAILED":
+            logger.error("Pipeline failed: %s", dataset_name)
             raise SystemExit(1)
+        elif report["status"] == "WARNING":
+            logger.warning("Pipeline completed with warnings: %s", dataset_name)
+
+        else:
+            logger.info(
+                "Pipeline finished with status %s: %s",
+                report["status"],
+                dataset_name
+            )
+
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+        
+
+    except Exception:
+        logger.exception("Unexpected error during ingestion")
+        raise SystemExit(1)

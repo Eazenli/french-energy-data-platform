@@ -4,6 +4,7 @@ import requests
 import polars as pl
 
 from src.config.settings import EXPORT_TIMEOUT
+from src.utils.http_client import get_with_retry
 
 
 def fetch_weather_batch(
@@ -38,13 +39,11 @@ def fetch_weather_batch(
         params.pop("past_days", None)
         params.pop("forecast_days", None)
 
-    response = requests.get(
+    response = get_with_retry(
         config["base_url"],
         params=params,
         timeout=EXPORT_TIMEOUT
     )
-
-    response.raise_for_status()
 
     data = response.json()
 

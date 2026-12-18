@@ -3,17 +3,16 @@ import polars as pl
 from datetime import datetime, timezone
 
 from src.config.settings import REGION_CODES, NB_CITIES_PER_REGION, REQUEST_TIMEOUT
+from src.utils.http_client import get_with_retry
 
 
 def fetch_communes(config: dict) -> pl.DataFrame:
 
-    response = requests.get(
+    response =get_with_retry(
         config["base_url"],
         params=config["params"],
         timeout=REQUEST_TIMEOUT
     )
-
-    response.raise_for_status()
 
     extracted_at = datetime.now(timezone.utc)
 

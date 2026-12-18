@@ -1,6 +1,6 @@
 from datetime import datetime, timezone, timedelta
 from time import sleep
-
+import logging
 import polars as pl
 
 from src.config.sources import weather_sources
@@ -26,6 +26,7 @@ from src.extractors.open_meteo import fetch_weather_batch
 from src.pipelines.validation import run_quality_checks
 from src.loaders.local import read_local, save_local
 
+logger = logging.getLogger(__name__)
 
 WEATHER_OUTPUT_DIRS = {
     "historical_weather": WEATHER_ARCHIVE_DIR,
@@ -386,6 +387,13 @@ def run_weather_incremental(
         df_locations=df_locations
     )
 
+    logger.info(
+        "%s | Extraction period: %s -> %s",
+        dataset_name,
+        extraction_start,
+        extraction_end
+    )
+
     # 2. Split extraction period into temporal batches
     extraction_batches = list(
         split_batch_date_range(
@@ -395,16 +403,33 @@ def run_weather_incremental(
         )
     )
 
+    logger.info(
+        "%s | Planned batches: %s",
+        dataset_name,
+        len(extraction_batches)
+    )
+
     # 3. Initialize execution report
     batch_reports = []
     completed_batches = 0
     status = "PASSED"
 
     # 4. Process batches sequentially
-    for batch_index, (batch_start, batch_end) in enumerate(extraction_batches[:max_batches]):
+    for batch_index, (batch_start, batch_end) in enumerate(
+        extraction_batches[:max_batches]
+    ):
         # Wait between batches to reduce API request frequency
         if batch_index > 0:
             sleep(WEATHER_BATCH_DELAY_SECONDS)
+
+        logger.info(
+            "%s | Processing batch %s/%s | %s -> %s",
+            dataset_name,
+            batch_index + 1,
+            len(extraction_batches),
+            batch_start,
+            batch_end
+        )
 
         batch_report = run_weather_batch(
             dataset_name=dataset_name,
@@ -415,14 +440,44 @@ def run_weather_incremental(
 
         batch_reports.append(batch_report)
 
+        logger.info(
+            "%s | Batch status: %s | Extracted rows: %s | Loaded rows: %s",
+            dataset_name,
+            batch_report["status"],
+            batch_report["extracted_rows"],
+            batch_report["loaded_rows"]
+        )
+
         if not batch_report["state_updated"]:
+
+            logger.error(
+                "%s | Batch failed | Reason: %s",
+                dataset_name,
+                batch_report.get(
+                    "state_warning",
+                    "Batch validation or loading failed"
+                )
+            )
+
             status = "FAILED"
             break
 
         completed_batches += 1
 
+        logger.info(
+            "%s | Batch completed | Watermark: %s",
+            dataset_name,
+            batch_report["watermark"]
+        )
+
         if batch_report["status"] == "WARNING":
             status = "WARNING"
+
+            logger.warning(
+                "%s | Batch %s completed with warnings",
+                dataset_name,
+                batch_index + 1
+            )
 
     # 5. Identify partial execution
     if (
