@@ -6,7 +6,7 @@
 __pycache__/
 *.py[cod]
 # Python 
-main.py
+test.py
 
 # Credentials and secrets
 .env
